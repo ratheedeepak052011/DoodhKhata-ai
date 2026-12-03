@@ -1,0 +1,6 @@
+{
+  "name": "DoodhKhata AI",
+  "description": "Offline-first dairy ledger, monthly billing, Gemini AI demand forecasting, and Flutter source code export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
