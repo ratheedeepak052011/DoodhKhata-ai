@@ -1,6 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Phone, ShieldCheck, User } from "lucide-react";
 import { AdminProfile, AuditLogEntry, StaffAccount } from "../types/ledger";
+import {
+  claimLocalAdmin,
+  getAdminAuthStatus,
+  loginLocalAdmin,
+} from "../utils/adminLocalStore";
 import { Language, STRINGS } from "../utils/i18n";
 import { PWAInstallButton } from "./PWAInstallButton";
 
@@ -24,48 +29,21 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   onAuthSuccess,
 }) => {
   const t = STRINGS[lang];
-  const [authMode, setAuthMode] = useState<
-    "loading" | "unclaimed" | "claimed" | "env"
-  >("loading");
-  const [statusAdminName, setStatusAdminName] = useState(
-    defaultProfile.adminName
-  );
+  const initialStatus = getAdminAuthStatus();
+  const [authMode] = useState<"unclaimed" | "claimed">(initialStatus.mode);
+  const [statusAdminName] = useState(initialStatus.adminName);
 
   const [claimName, setClaimName] = useState(defaultProfile.adminName);
-  const [adminId, setAdminId] = useState("admin");
-  const [phone, setPhone] = useState(defaultProfile.phone);
+  const [adminId, setAdminId] = useState(
+    initialStatus.mode === "unclaimed" ? "admin" : ""
+  );
+  const [phone, setPhone] = useState(
+    initialStatus.mode === "unclaimed" ? defaultProfile.phone : ""
+  );
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    fetch("/api/admin/status")
-      .then((r) => r.json())
-      .then((data) => {
-        if (!active) return;
-        setAuthMode(data.mode || "unclaimed");
-        if (data.adminName) setStatusAdminName(data.adminName);
-        if (data.mode !== "unclaimed") {
-          setAdminId("");
-          setPhone("");
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setAuthMode("claimed");
-          setAuthError(
-            lang === "hi"
-              ? "सर्वर से संपर्क नहीं हो सका। साइन इन के लिए इंटरनेट जांचें।"
-              : "Could not reach server. Please check connection to sign in."
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [lang]);
-
-  const handleClaim = async (e: React.FormEvent) => {
+  const handleClaim = (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     if (adminId.trim().length < 3) {
@@ -88,24 +66,17 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/admin/claim", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adminName: claimName,
-          adminId: adminId.trim(),
-          phone: phone.trim(),
-        }),
+      const result = claimLocalAdmin({
+        adminName: claimName,
+        adminId,
+        phone,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not create Admin account.");
-
       onAuthSuccess(
-        data.token,
-        data.profile,
-        data.adminId ?? adminId.trim().toLowerCase(),
-        data.staff ?? [],
-        data.auditLogs ?? []
+        "local-admin-session",
+        result.profile,
+        result.adminId,
+        result.staff,
+        result.auditLogs
       );
     } catch (err) {
       setAuthError(
@@ -116,28 +87,18 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     setSubmitting(true);
     try {
-      const res = await fetch("/api/admin/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adminId: adminId.trim(),
-          phone: phone.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Sign-in failed.");
-
+      const result = loginLocalAdmin({ adminId, phone });
       onAuthSuccess(
-        data.token,
-        data.profile,
-        data.adminId ?? adminId.trim().toLowerCase(),
-        data.staff ?? [],
-        data.auditLogs ?? []
+        "local-admin-session",
+        result.profile,
+        result.adminId,
+        result.staff,
+        result.auditLogs
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Sign-in failed.");
@@ -211,11 +172,7 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
             </p>
           </div>
 
-          {authMode === "loading" ? (
-            <p className="text-sm text-slate-500 py-4">
-              {lang === "hi" ? "जांच हो रही है..." : "Checking account status..."}
-            </p>
-          ) : authMode === "unclaimed" ? (
+          {authMode === "unclaimed" ? (
             <form onSubmit={handleClaim} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">

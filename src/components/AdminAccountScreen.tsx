@@ -23,6 +23,18 @@ import {
   PaymentRecord,
   StaffAccount,
 } from "../types/ledger";
+import {
+  addLocalStaff,
+  appendLocalAuditLog,
+  claimLocalAdmin,
+  deleteLocalStaff,
+  editLocalStaff,
+  getActiveAdminSession,
+  getAdminAuthStatus,
+  loginLocalAdmin,
+  toggleLocalStaff,
+  updateLocalAdminProfile,
+} from "../utils/adminLocalStore";
 import { Language, STRINGS } from "../utils/i18n";
 
 interface AdminAccountScreenProps {
@@ -69,10 +81,13 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
   lang = "en",
 }) => {
   const t = STRINGS[lang];
-  const [authMode, setAuthMode] = useState<"loading" | "unclaimed" | "claimed" | "env">(
-    "loading"
+  const initialStatus = getAdminAuthStatus();
+  const [authMode, setAuthMode] = useState<"unclaimed" | "claimed">(
+    initialStatus.mode
   );
-  const [statusAdminName, setStatusAdminName] = useState(adminProfile.adminName);
+  const [statusAdminName, setStatusAdminName] = useState(
+    initialStatus.adminName || adminProfile.adminName
+  );
 
   // Claim / Login form state (Admin ID + Phone Number, no password)
   const [claimName, setClaimName] = useState(adminProfile.adminName);
@@ -82,11 +97,16 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
   // Authenticated Admin dashboard state
-  const [staff, setStaff] = useState<StaffAccount[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [staff, setStaff] = useState<StaffAccount[]>(
+    () => getActiveAdminSession()?.staff ?? initialStatus.staff
+  );
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(
+    () => getActiveAdminSession()?.auditLogs ?? initialStatus.auditLogs
+  );
   const [editProfile, setEditProfile] = useState<AdminProfile>(adminProfile);
   const [editAdminId, setEditAdminId] = useState(activeAdminId);
   const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string | null>(null);
 
   const [newStaffName, setNewStaffName] = useState("");
   const [newStaffPhone, setNewStaffPhone] = useState("");
@@ -101,75 +121,26 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
   const [govMsg, setGovMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/admin/status")
-      .then((r) => r.json())
-      .then((data) => {
-        if (!active) return;
-        setAuthMode(data.mode || "unclaimed");
-        if (data.adminName) setStatusAdminName(data.adminName);
-      })
-      .catch(() => {
-        if (active) setAuthMode("unclaimed");
-      });
-    return () => {
-      active = false;
-    };
+    const status = getAdminAuthStatus();
+    setAuthMode(status.mode);
+    setStatusAdminName(status.adminName);
+    if (!adminToken) return;
+    const session = getActiveAdminSession();
+    if (session) {
+      setEditProfile(session.profile);
+      setEditAdminId(session.adminId);
+      setStaff(session.staff);
+      setAuditLogs(session.auditLogs);
+    }
   }, [adminToken]);
 
-  useEffect(() => {
+  const recordAuditLocal = (action: string, detail: string) => {
     if (!adminToken) return;
-    let active = true;
-    fetch("/api/admin/state", {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    })
-      .then(async (r) => {
-        if (r.status === 401) {
-          onLogout();
-          return null;
-        }
-        return r.json();
-      })
-      .then((data) => {
-        if (!active || !data) return;
-        if (data.profile) {
-          setEditProfile(data.profile);
-          onProfileUpdate(data.profile);
-        }
-        if (typeof data.adminId === "string" && data.adminId) {
-          onAdminIdUpdate(data.adminId);
-          setEditAdminId(data.adminId);
-        }
-        if (Array.isArray(data.staff)) setStaff(data.staff);
-        if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [adminToken, onLogout, onProfileUpdate, onAdminIdUpdate]);
-
-  const recordAuditOnServer = async (action: string, detail: string) => {
-    if (!adminToken) return;
-    try {
-      const res = await fetch("/api/admin/audit", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({ action, detail }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
-      }
-    } catch {
-      // Ignore network audit failure
-    }
+    const logs = appendLocalAuditLog(action, detail);
+    setAuditLogs(logs);
   };
 
-  const handleClaimAdmin = async (e: React.FormEvent) => {
+  const handleClaimAdmin = (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     if (loginAdminId.trim().length < 3) {
@@ -183,55 +154,47 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
 
     setAuthSubmitting(true);
     try {
-      const res = await fetch("/api/admin/claim", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adminName: claimName,
-          adminId: loginAdminId.trim(),
-          phone: loginPhone.trim(),
-        }),
+      const data = claimLocalAdmin({
+        adminName: claimName,
+        adminId: loginAdminId.trim(),
+        phone: loginPhone.trim(),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not create Admin account.");
-
       setAuthMode("claimed");
+      setStaff(data.staff);
+      setAuditLogs(data.auditLogs);
       onAuthSuccess(
-        data.token,
+        "local-admin-session",
         data.profile,
-        data.adminId ?? loginAdminId.trim().toLowerCase(),
-        data.staff ?? [],
-        data.auditLogs ?? []
+        data.adminId,
+        data.staff,
+        data.auditLogs
       );
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Failed to setup Admin account.");
+      setAuthError(
+        err instanceof Error ? err.message : "Failed to setup Admin account."
+      );
     } finally {
       setAuthSubmitting(false);
     }
   };
 
-  const handleLoginAdmin = async (e: React.FormEvent) => {
+  const handleLoginAdmin = (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     setAuthSubmitting(true);
     try {
-      const res = await fetch("/api/admin/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adminId: loginAdminId.trim(),
-          phone: loginPhone.trim(),
-        }),
+      const data = loginLocalAdmin({
+        adminId: loginAdminId.trim(),
+        phone: loginPhone.trim(),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Sign-in failed.");
-
+      setStaff(data.staff);
+      setAuditLogs(data.auditLogs);
       onAuthSuccess(
-        data.token,
+        "local-admin-session",
         data.profile,
-        data.adminId ?? loginAdminId.trim().toLowerCase(),
-        data.staff ?? [],
-        data.auditLogs ?? []
+        data.adminId,
+        data.staff,
+        data.auditLogs
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Sign-in failed.");
@@ -240,77 +203,53 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
     }
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
+  const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminToken) return;
     setProfileSavedMsg(null);
-    const res = await fetch("/api/admin/profile", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({
+    setProfileErrorMsg(null);
+    try {
+      const data = updateLocalAdminProfile({
         adminName: editProfile.adminName,
         phone: editProfile.phone,
         adminId: editAdminId.trim(),
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
+      });
       onProfileUpdate(data.profile);
-      if (data.adminId) onAdminIdUpdate(data.adminId);
-      if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
+      onAdminIdUpdate(data.adminId);
+      setAuditLogs(data.auditLogs);
       setProfileSavedMsg(
         lang === "hi"
           ? "एडमिन विवरण सेव हो गया।"
           : "Admin details updated."
       );
       setTimeout(() => setProfileSavedMsg(null), 3000);
+    } catch (err) {
+      setProfileErrorMsg(
+        err instanceof Error ? err.message : "Failed to update Admin details."
+      );
     }
   };
 
-  const handleAddStaff = async (e: React.FormEvent) => {
+  const handleAddStaff = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminToken || !newStaffName.trim() || !newStaffPhone.trim()) return;
-    const res = await fetch("/api/admin/staff", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({
-        action: "add",
-        name: newStaffName,
-        phone: newStaffPhone,
-        routeName: newStaffRoute,
-      }),
+    const data = addLocalStaff({
+      name: newStaffName,
+      phone: newStaffPhone,
+      routeName: newStaffRoute,
     });
-    if (res.ok) {
-      const data = await res.json();
-      setStaff(data.staff ?? []);
-      setAuditLogs(data.auditLogs ?? []);
-      setNewStaffName("");
-      setNewStaffPhone("");
-      setNewStaffRoute("");
-    }
+    setStaff(data.staff);
+    setAuditLogs(data.auditLogs);
+    setNewStaffName("");
+    setNewStaffPhone("");
+    setNewStaffRoute("");
   };
 
-  const handleToggleStaff = async (staffId: string) => {
+  const handleToggleStaff = (staffId: string) => {
     if (!adminToken) return;
-    const res = await fetch("/api/admin/staff", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ action: "toggle", staffId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setStaff(data.staff ?? []);
-      setAuditLogs(data.auditLogs ?? []);
-    }
+    const data = toggleLocalStaff(staffId);
+    setStaff(data.staff);
+    setAuditLogs(data.auditLogs);
   };
 
   const startEditingStaff = (member: StaffAccount) => {
@@ -320,49 +259,28 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
     setEditStaffRoute(member.routeName);
   };
 
-  const handleSaveStaffEdit = async (e: React.FormEvent) => {
+  const handleSaveStaffEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminToken || !editingStaffId || !editStaffName.trim() || !editStaffPhone.trim()) {
       return;
     }
-    const res = await fetch("/api/admin/staff", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({
-        action: "edit",
-        staffId: editingStaffId,
-        name: editStaffName.trim(),
-        phone: editStaffPhone.trim(),
-        routeName: editStaffRoute.trim(),
-      }),
+    const data = editLocalStaff({
+      staffId: editingStaffId,
+      name: editStaffName.trim(),
+      phone: editStaffPhone.trim(),
+      routeName: editStaffRoute.trim(),
     });
-    if (res.ok) {
-      const data = await res.json();
-      setStaff(data.staff ?? []);
-      setAuditLogs(data.auditLogs ?? []);
-      setEditingStaffId(null);
-    }
+    setStaff(data.staff);
+    setAuditLogs(data.auditLogs);
+    setEditingStaffId(null);
   };
 
-  const handleDeleteStaff = async (staffId: string) => {
+  const handleDeleteStaff = (staffId: string) => {
     if (!adminToken) return;
-    const res = await fetch("/api/admin/staff", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ action: "delete", staffId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setStaff(data.staff ?? []);
-      setAuditLogs(data.auditLogs ?? []);
-      if (editingStaffId === staffId) setEditingStaffId(null);
-    }
+    const data = deleteLocalStaff(staffId);
+    setStaff(data.staff);
+    setAuditLogs(data.auditLogs);
+    if (editingStaffId === staffId) setEditingStaffId(null);
   };
 
   const handleExportBackup = () => {
@@ -382,7 +300,7 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
     a.download = `doodhkhata_backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    recordAuditOnServer("Ledger Backup Exported", `${customers.length} customers exported`);
+    recordAuditLocal("Ledger Backup Exported", `${customers.length} customers exported`);
     setGovMsg("JSON backup downloaded.");
   };
 
@@ -407,9 +325,7 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
             </div>
           </div>
 
-          {authMode === "loading" ? (
-            <p className="text-sm text-slate-500">Checking Admin account status...</p>
-          ) : authMode === "unclaimed" ? (
+          {authMode === "unclaimed" ? (
             <form onSubmit={handleClaimAdmin} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -603,20 +519,24 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
                 </div>
               </div>
 
-              {authMode !== "env" && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {t.adminIdLabel}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={3}
-                    value={editAdminId}
-                    onChange={(e) => setEditAdminId(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-mono"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t.adminIdLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={editAdminId}
+                  onChange={(e) => setEditAdminId(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-mono"
+                />
+              </div>
+
+              {profileErrorMsg && (
+                <p className="text-xs font-semibold text-red-700">
+                  {profileErrorMsg}
+                </p>
               )}
 
               {profileSavedMsg && (
@@ -660,7 +580,7 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
                   const val = parseFloat(bulkDelta) || 0;
                   if (!val) return;
                   onBulkUpdateRate({ type: "delta", value: val });
-                  recordAuditOnServer(
+                  recordAuditLocal(
                     "Bulk Rate Adjusted",
                     `Changed active customer rates by ${val > 0 ? `+₹${val}` : `₹${val}`}/L`
                   );
@@ -696,7 +616,7 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
                 type="button"
                 onClick={() => {
                   onResetDemoData();
-                  recordAuditOnServer("Ledger Cleared", "Cleared all customers, entries, and payments.");
+                  recordAuditLocal("Ledger Cleared", "Cleared all customers, entries, and payments.");
                   setGovMsg(
                     lang === "hi"
                       ? "सभी ग्राहक और खाता डेटा साफ़ कर दिया गया।"
@@ -903,7 +823,7 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
                         type="button"
                         onClick={() => {
                           onRestoreCustomer(c.id);
-                          recordAuditOnServer("Customer Restored", `${c.name} marked Active`);
+                          recordAuditLocal("Customer Restored", `${c.name} marked Active`);
                         }}
                         className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
@@ -914,7 +834,7 @@ export const AdminAccountScreen: React.FC<AdminAccountScreenProps> = ({
                         type="button"
                         onClick={() => {
                           onDeleteCustomer(c.id);
-                          recordAuditOnServer("Customer Removed", `${c.name} deleted from ledger`);
+                          recordAuditLocal("Customer Removed", `${c.name} deleted from ledger`);
                         }}
                         aria-label={`Delete ${c.name}`}
                         className="min-h-[36px] min-w-[36px] px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 flex items-center justify-center cursor-pointer"

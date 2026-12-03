@@ -25,6 +25,10 @@ import {
   PaymentRecord,
 } from "./types/ledger";
 import {
+  getActiveAdminSession,
+  logoutLocalAdmin,
+} from "./utils/adminLocalStore";
+import {
   Language,
   STRINGS,
   loadSavedLanguage,
@@ -58,13 +62,20 @@ export default function App() {
     () => loadLedgerState().customers[0]?.id ?? ""
   );
 
-  // Admin session token held strictly in React memory (never localStorage)
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminId, setAdminId] = useState<string>("admin");
-  const [adminProfile, setAdminProfile] = useState<AdminProfile>({
-    adminName: "Dairy Admin",
-    phone: "9811001122",
-  });
+  // Admin session persisted locally in browser localStorage (no backend server required)
+  const [initialAdminSession] = useState(() => getActiveAdminSession());
+  const [adminToken, setAdminToken] = useState<string | null>(() =>
+    initialAdminSession ? "local-admin-session" : null
+  );
+  const [adminId, setAdminId] = useState<string>(
+    () => initialAdminSession?.adminId ?? "admin"
+  );
+  const [adminProfile, setAdminProfile] = useState<AdminProfile>(() =>
+    initialAdminSession?.profile ?? {
+      adminName: "Dairy Admin",
+      phone: "9811001122",
+    }
+  );
 
   const t = STRINGS[lang];
 
@@ -221,21 +232,11 @@ export default function App() {
     setPayments((prev) => [newPayment, ...prev]);
   };
 
-  const handleAdminLogout = useCallback(async () => {
-    const token = adminToken;
+  const handleAdminLogout = useCallback(() => {
+    logoutLocalAdmin();
     setAdminToken(null);
     setActiveScreen("daily");
-    if (token) {
-      try {
-        await fetch("/api/admin/logout", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      } catch {
-        // Ignore logout network errors
-      }
-    }
-  }, [adminToken]);
+  }, []);
 
   // Step 1 Gate: Require Admin Sign-In before entering the app
   if (!adminToken) {

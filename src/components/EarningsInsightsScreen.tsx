@@ -15,6 +15,10 @@ import {
   getMonthKey,
   getWeekdayName,
 } from "../utils/ledgerStore";
+import {
+  computeOfflineForecast,
+  runOfflineNaturalLanguageSearch,
+} from "../utils/localInsights";
 
 interface EarningsInsightsScreenProps {
   lang?: Language;
@@ -120,27 +124,42 @@ export const EarningsInsightsScreen: React.FC<EarningsInsightsScreenProps> = ({
     setForecastError(null);
 
     try {
-      const activeDefaultTotal = customers
-        .filter((c) => c.status === "active")
-        .reduce((sum, c) => sum + c.defaultMorningQty + c.defaultEveningQty, 0);
-      const pausedCount = customers.filter((c) => c.status === "paused").length;
+      if (typeof navigator !== "undefined" && navigator.onLine) {
+        try {
+          const activeDefaultTotal = customers
+            .filter((c) => c.status === "active")
+            .reduce((sum, c) => sum + c.defaultMorningQty + c.defaultEveningQty, 0);
+          const pausedCount = customers.filter((c) => c.status === "paused").length;
 
-      const res = await fetch("/api/gemini/forecast", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          todayDate: todayISO,
-          todayWeekday: getWeekdayName(todayISO),
-          weekdayStats,
-          activeCustomerDefaultTotal: activeDefaultTotal,
-          pausedCustomerCount: pausedCount,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Forecast failed");
+          const res = await fetch("/api/gemini/forecast", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              todayDate: todayISO,
+              todayWeekday: getWeekdayName(todayISO),
+              weekdayStats,
+              activeCustomerDefaultTotal: activeDefaultTotal,
+              pausedCustomerCount: pausedCount,
+            }),
+          });
+          const contentType = res.headers.get("content-type") || "";
+          if (res.ok && contentType.includes("application/json")) {
+            const data = await res.json();
+            setForecastResult(data);
+            return;
+          }
+        } catch {
+          // Standalone/offline fallback below
+        }
       }
-      setForecastResult(data);
+
+      const localForecast = computeOfflineForecast({
+        todayDate: todayISO,
+        customers,
+        entries,
+        lang,
+      });
+      setForecastResult(localForecast);
     } catch (err) {
       setForecastError(
         err instanceof Error ? err.message : "Could not generate forecast."
@@ -159,22 +178,39 @@ export const EarningsInsightsScreen: React.FC<EarningsInsightsScreenProps> = ({
     setSearchError(null);
 
     try {
-      const ledgerContext = buildLedgerContextForAI(
+      if (typeof navigator !== "undefined" && navigator.onLine) {
+        try {
+          const ledgerContext = buildLedgerContextForAI(
+            customers,
+            entries,
+            payments,
+            currentMonthKey
+          );
+          const res = await fetch("/api/gemini/search", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query: q, ledgerContext }),
+          });
+          const contentType = res.headers.get("content-type") || "";
+          if (res.ok && contentType.includes("application/json")) {
+            const data = await res.json();
+            setSearchResult(data);
+            return;
+          }
+        } catch {
+          // Standalone/offline fallback below
+        }
+      }
+
+      const localSearch = runOfflineNaturalLanguageSearch({
+        query: q,
         customers,
         entries,
         payments,
-        currentMonthKey
-      );
-      const res = await fetch("/api/gemini/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, ledgerContext }),
+        currentMonthKey,
+        lang,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Search failed");
-      }
-      setSearchResult(data);
+      setSearchResult(localSearch);
     } catch (err) {
       setSearchError(
         err instanceof Error ? err.message : "Natural language search failed."
